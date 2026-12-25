@@ -1,0 +1,2 @@
+[target.i486-monolith-linux-musl]
+linker = "i486-linux-musl-gcc"

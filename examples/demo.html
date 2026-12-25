@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Lodestone: a field notebook</title>
+<style>
+body {margin:0; color:#203c38; background:#f7f5ed; font:17px sans-serif;}
+header {background:#194941;color:#fff;padding:24px 32px}
+main {max-width:690px;margin:20px auto;padding:0 20px}
+h1 {font-size:32px;margin:0 0 12px} h2 {font-size:22px}
+a {color:#00635a} a:hover {color:#c8461d}
+section {border-left:5px solid #d29042;background:white;padding:14px;margin:15px 0}
+input {width:172px;height:24px} input[type=checkbox]{width:21px;height:21px}
+button {width:116px;height:26px} p {line-height:1.45}
+</style></head>
+<body><header><h1>Field notebook</h1>Observations from the shore &nbsp; / &nbsp; <a style="color:white" href="#tides">Tide chart</a></header>
+<main><p>At low tide you can walk from the quay to the signal tower. Follow the markers through the reed beds and watch for herons.</p>
+<img width="630" height="120" alt="Two hills and a signal tower" src="coast.svg">
+<section><h2>Record a sighting</h2>
+<form action="sightings" method="get"><p>Species <input name="bird" value="Sandpiper"></p>
+<p><input type="checkbox" name="flock" value="yes"> In a flock</p>
+<button type="submit">Record</button></form></section>
+<h2 id="tides">Tide chart</h2><p>Walk only when the causeway is clear.</p>
+<table><tr><th>Quay</th><td>07:45</td></tr><tr><th>Tower</th><td>08:03</td></tr></table>
+<p><a href="#">Back to the beginning</a></p>
+</main></body></html>

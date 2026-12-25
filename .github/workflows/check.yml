@@ -1,0 +1,55 @@
+name: Native and i486
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+      - run: cargo +stable fmt --check
+      - run: |
+          python3 tools/profile.py < tools/evidence/32/serial.log > replay.jsonl
+          cmp replay.jsonl tools/evidence/32/pages.jsonl
+      - run: cargo +stable test --locked --all-targets
+      - run: cargo +stable test --locked --doc
+      - run: xvfb-run -a -s '-screen 0 800x600x16' cargo +stable test --locked --test widgets -- --ignored
+      - run: cargo +stable build --locked --examples
+      - run: LODESTONE_SMOKE=1 timeout 30 xvfb-run -a target/debug/examples/viewer
+      - run: python3 tools/profile.py --check target/debug/examples/viewer
+      - run: target/debug/examples/render > native.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: native.ppm
+
+  cross:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/tuckermclean/monolith-builder@sha256:c8978fe3b56cf6ec1714b1b878997c7082cbf9786caa2b8cbcdbd986169c0daf
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/i486.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: i486
+          if-no-files-found: error
+          path: |
+            target/i486-monolith-linux-musl/release/examples/viewer
+            target/i486-monolith-linux-musl/release/examples/render
+
+  pixels:
+    runs-on: ubuntu-24.04
+    needs: [linux, cross]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user xvfb xauth
+      - run: |
+          chmod +x out/i486/*
+          qemu-i386 -cpu 486 out/i486/render > guest.ppm
+          cmp out/native/native.ppm guest.ppm
+          LODESTONE_SMOKE=1 timeout 90 xvfb-run -a -s '-screen 0 800x600x16' qemu-i386 -cpu 486 out/i486/viewer

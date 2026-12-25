@@ -1,0 +1,26 @@
+[package]
+name = "lodestone"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Embeddable static document browser engine for Protolith"
+links = "lodestone"
+readme = "README.md"
+
+repository = "https://github.com/tuckermclean/lodestone"
+
+[dependencies]
+protolith = { git = "https://github.com/tuckermclean/protolith", rev = "fd7841044436998854340010f9ed3a52ef21d5c0", default-features = false, features = ["ui", "font-terminus-16", "x11", "staging"] }
+gif = "0.13"
+jpeg-decoder = { version = "0.3", default-features = false, features = ["platform_independent"] }
+png = "0.17"
+image-webp = "=0.2.4"
+
+[build-dependencies]
+cc = "1.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
