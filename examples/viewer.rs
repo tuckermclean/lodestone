@@ -12,7 +12,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut client = Connection::open()?;
     let window =
         client.create_window(WindowOptions::new(800, 600).title("Lodestone · Opening document"))?;
-    let mut view = View::new(Document::file(path, Viewport::new(800, 600))?)?;
+    // A host preference is the only source of X font names. Never pass CSS
+    // straight through to OpenFont. Bind before parsing and release the X borrow.
+    let mut fonts = lodestone::PageFonts::default();
+    if let Ok(name) = std::env::var("LODESTONE_X11_FONT") {
+        use lodestone::fonts::{Family, Request, Server};
+        let mut server = Server::new(client.client(), 256 * 1024);
+        let metrics = fonts.bind_x11(
+            &mut server,
+            &name,
+            Request {
+                family: Family::Sans,
+                size_64: 16 * 64,
+                bold: false,
+                italic: false,
+            },
+        );
+        eprintln!(
+            "Page font 16px sans: {:?}, {} retained bytes",
+            metrics.source,
+            fonts.storage_bytes()
+        );
+    }
+    let mut view = View::new(Document::file_with_fonts(
+        path,
+        Viewport::new(800, 600),
+        fonts,
+    )?)?;
     client.set_title(window, "Lodestone")?;
     let mut repaint = true;
     let mut next = None;

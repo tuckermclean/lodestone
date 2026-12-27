@@ -133,7 +133,7 @@ dependencies = [
 [[package]]
 name = "protolith"
 version = "0.1.0"
-source = "git+https://github.com/tuckermclean/protolith?rev=fd7841044436998854340010f9ed3a52ef21d5c0#fd7841044436998854340010f9ed3a52ef21d5c0"
+source = "git+https://github.com/tuckermclean/protolith?rev=bd35218f3d37441b750c8df530d5ef1d51ba18c7#bd35218f3d37441b750c8df530d5ef1d51ba18c7"
 
 [[package]]
 name = "quick-error"

@@ -13,7 +13,7 @@ starts a new baseline with Rust in charge of presentation.
 | core/engine.c, images.inc | M25 source, M27 tuning and M28 incremental edits through M42 | Live document, view, cache, interaction, anchors, pending images, band cancellation and damage |
 | core/css-generated.c, layout-generated.c, css_media.c | M11 compact cascade, M23 base and M27 reading sequence | Assembly output is now normal editable C. Incremental restyle disabled locally as in the experiment, without setting the caller's environment |
 | core/paint-profile.c, gfx | M04b surfaces, M23 base, M27/M35 through M42 | CSS and SVG software paint, edge policy, clipping and damage. Protolith supplies widget presentation. The view bridge also walks inline atomic boxes |
-| core/text-fast.c, atlas.h, bitmap-glyphs.h | W04b, T01, M13a2, M35 | Bitmap font metrics, reading zoom and glyph coverage. See licenses/ |
+| core/text-fast.c, src/fonts.rs | W04b, T01, M13a2, M35, Protolith #30 | Lodestone maps CSS and zoom to Protolith metrics and glyph masks. See licenses/ |
 | core/svg-static.c, fallbacks.c | M21 and M25 | Static SVG and explicit boundaries for excluded browser capabilities |
 | src/img and src/url.rs | Stele snapshot `b6c7f8bbe3553d831e42b978259e194244d9fa2a` | Static image decoding and relative URLs. Keep the Stele copyright and license |
 | src/ffi.rs, lib.rs, resources.rs, ui.rs | New host boundary | Loader, lease, staged canvas, input, widgets and navigation events |

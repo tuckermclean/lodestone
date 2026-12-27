@@ -5,6 +5,8 @@
 mod budget;
 pub use budget::Memory;
 mod ffi;
+pub mod fonts;
+pub use fonts::PageFonts;
 pub mod img;
 mod resources;
 mod ui;
@@ -98,9 +100,12 @@ pub struct ImageRequest {
     pub url: String,
 }
 
-struct Lease;
+struct Lease {
+    _fonts: Option<fonts::ActiveFonts>,
+}
 impl Drop for Lease {
     fn drop(&mut self) {
+        drop(self._fonts.take());
         LIVE.store(false, Ordering::Release)
     }
 }
@@ -136,6 +141,15 @@ impl Document<'static> {
     }
     /// Local styles and images are confined to the file's canonical parent.
     pub fn file(path: impl AsRef<Path>, view: Viewport) -> Result<Self> {
+        Self::file_with_fonts(path, view, PageFonts::default())
+    }
+
+    /// Load a file using an explicit, already resolved font set.
+    pub fn file_with_fonts(
+        path: impl AsRef<Path>,
+        view: Viewport,
+        fonts: PageFonts,
+    ) -> Result<Self> {
         let path = path.as_ref().canonicalize()?;
         let loader = Directory::new(path.parent().ok_or(Error::InvalidDocument)?)?;
         let mut url = String::from("file://");
@@ -146,7 +160,7 @@ impl Document<'static> {
                 url.push_str(&format!("%{byte:02X}"))
             }
         }
-        Self::open(resources::read(&path, 8 << 20)?, &url, view, loader)
+        Self::open_with_fonts(resources::read(&path, 8 << 20)?, &url, view, loader, fonts)
     }
 }
 impl<'a> Document<'a> {
@@ -157,6 +171,16 @@ impl<'a> Document<'a> {
         view: Viewport,
         loader: impl Loader + 'a,
     ) -> Result<Self> {
+        Self::open_with_fonts(html, base, view, loader, PageFonts::default())
+    }
+    /// Select font data before creating any DOM, layout, row or scroll cache.
+    pub fn open_with_fonts(
+        html: impl AsRef<[u8]>,
+        base: &str,
+        view: Viewport,
+        loader: impl Loader + 'a,
+        fonts: PageFonts,
+    ) -> Result<Self> {
         view.validate()?;
         let base_c = CString::new(base).map_err(|_| Error::InvalidDocument)?;
         let html = html.as_ref();
@@ -166,7 +190,9 @@ impl<'a> Document<'a> {
         let mut resources = Box::new(Resources::new(base, loader));
         LIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| Error::Busy)?;
-        let lease = Lease;
+        let lease = Lease {
+            _fonts: Some(fonts::ActiveFonts::install(fonts)),
+        };
         // C copies the source and base during open. Only the boxed fetch context escapes.
         let raw = unsafe {
             ffi::m32_open(

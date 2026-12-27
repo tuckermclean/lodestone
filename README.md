@@ -20,12 +20,17 @@ original repositories nor a generated experiment directory.
 cargo build --locked --examples
 target/debug/examples/render > demo.ppm
 target/debug/examples/viewer examples/demo.html
+LODESTONE_X11_FONT=fixed target/debug/examples/viewer examples/demo.html
 ```
 
 The local X11 viewer accepts a file path. Try the wheel, Shift+wheel, Ctrl+wheel,
 Page Up/Down, Tab, a checkbox and the submit button. The host logs a form's
 destination and byte count without sending the data. The renderer writes an
 800×600 PPM to stdout. Diagnostics go to stderr.
+
+Protolith supplies the built-in sans, serif and monospace page fonts.
+The optional viewer setting above selects an X11 font for regular 16 px
+sans text. See [page font selection](docs/stele.md#page-font-selection).
 
 ![An offline field notebook rendered by the library](docs/demo.png)
 

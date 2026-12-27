@@ -5,6 +5,24 @@ window events and policy. It receives frames, links and form intents. The
 parent application keeps HTTP, redirects, credentials, cookies, back/forward,
 downloads and the decision to load a different document.
 
+## Page font selection
+
+The default constructors use Protolith bitmap fonts, including on X11.
+For a user-selected X11 core font, create a `fonts::Server` on the host
+connection with a byte budget, then call `PageFonts::bind_x11` before
+layout. Pass the set by value to `Document::open_with_fonts` (after the
+loader) or `Document::file_with_fonts`. See the [viewer](../examples/viewer.rs).
+
+Bind each exact family, effective size in 1/64 px after zoom, weight
+(normal or bold) and slant (regular or italic). Use trusted host names
+only. Unbound sizes and styles use built-ins. Check the returned
+`Metrics.source` for fallback when a server request fails.
+
+Layout, hit testing and paint share the resolved face. The document keeps
+its snapshot after the connection closes, so repaint needs no X11 font
+queries. Count `PageFonts::storage_bytes()` separately from the render
+cache budget. Open a new document to change the bindings.
+
 ## A minimal host
 
 ```rust

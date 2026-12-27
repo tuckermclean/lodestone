@@ -10,7 +10,7 @@ readme = "README.md"
 repository = "https://github.com/tuckermclean/lodestone"
 
 [dependencies]
-protolith = { git = "https://github.com/tuckermclean/protolith", rev = "fd7841044436998854340010f9ed3a52ef21d5c0", default-features = false, features = ["ui", "font-terminus-16", "x11", "staging"] }
+protolith = { git = "https://github.com/tuckermclean/protolith", rev = "bd35218f3d37441b750c8df530d5ef1d51ba18c7", default-features = false, features = ["ui", "page-fonts", "page-x11", "x11", "staging"] }
 gif = "0.13"
 jpeg-decoder = { version = "0.3", default-features = false, features = ["platform_independent"] }
 png = "0.17"

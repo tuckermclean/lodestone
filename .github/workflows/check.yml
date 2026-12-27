@@ -7,22 +7,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth xfonts-base
       - run: cargo +stable fmt --check
       - run: |
           python3 tools/profile.py < tools/evidence/32/serial.log > replay.jsonl
           cmp replay.jsonl tools/evidence/32/pages.jsonl
       - run: cargo +stable test --locked --all-targets
       - run: cargo +stable test --locked --doc
-      - run: xvfb-run -a -s '-screen 0 800x600x16' cargo +stable test --locked --test widgets -- --ignored
+      - run: xvfb-run -a -s '-screen 0 800x600x16' cargo +stable test --locked --test widgets --test fonts -- --ignored
       - run: cargo +stable build --locked --examples
       - run: LODESTONE_SMOKE=1 timeout 30 xvfb-run -a target/debug/examples/viewer
       - run: python3 tools/profile.py --check target/debug/examples/viewer
-      - run: target/debug/examples/render > native.ppm
+      - run: |
+          target/debug/examples/render > native.ppm
+          target/debug/examples/render tests/reading.html > reading.ppm
       - uses: actions/upload-artifact@v4
         with:
           name: native
-          path: native.ppm
+          path: |
+            native.ppm
+            reading.ppm
 
   cross:
     runs-on: ubuntu-24.04
@@ -47,9 +51,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
-      - run: sudo apt-get update && sudo apt-get install -y qemu-user xvfb xauth
+      - run: sudo apt-get update && sudo apt-get install -y qemu-user xvfb xauth xfonts-base
       - run: |
           chmod +x out/i486/*
           qemu-i386 -cpu 486 out/i486/render > guest.ppm
           cmp out/native/native.ppm guest.ppm
-          LODESTONE_SMOKE=1 timeout 90 xvfb-run -a -s '-screen 0 800x600x16' qemu-i386 -cpu 486 out/i486/viewer
+          qemu-i386 -cpu 486 out/i486/render tests/reading.html > guest-reading.ppm
+          cmp out/native/reading.ppm guest-reading.ppm
+          LODESTONE_X11_FONT=fixed LODESTONE_SMOKE=1 timeout 90 xvfb-run -a -s '-screen 0 800x600x16' qemu-i386 -cpu 486 out/i486/viewer

@@ -1,12 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * W04b: experimental, single-threaded bitmap implementation of the
- * existing nstext public interface. Deliberately not a complete text engine.
- * Fixed-cell ASCII/Latin-1, LTR, UTF-8 byte offsets, bounded range attributes.
- * No dependency on the original font, shaping, or SDL implementation.
+ * Protolith supplies glyphs and advances. The layout adapter owns UTF-8
+ * run boundaries, line breaking, CSS units and the clipped paint bands.
  */
 #include "ns_pango.h"
-#include "bitmap-glyphs.h"
-#include "atlas.h"
 #include <strings.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +23,7 @@ static int font_family(const char *s){
     if(!s)return FAMILY_SANS;
     /* CSS resolver normally hands us one known family. Also accept lists. */
     char name[96];while(*s){
-        while(*s==' '||*s=='\t'||*s=='"'||*s=='\''||*s==',')s++;
+        while(*s==' '||*s=='	'||*s=='"'||*s=='\''||*s==',')s++;
         const char *end=s;while(*end&&*end!=',')end++;
         size_t n=end-s;while(n&&(s[n-1]==' '||s[n-1]=='"'||s[n-1]=='\''))n--;
         if(n&&n<sizeof name){
@@ -40,30 +36,51 @@ static int font_family(const char *s){
     }return FAMILY_SANS;
 }
 static int safe_size(double s){return !isfinite(s)?16*U:s<=0?0:s>=MAX_EM?MAX_EM:(int)(s+0.5);}
-static T01Choice choice(const NsPangoFontDescription *d){
-    unsigned px=(d->em+U/2)/U;
-    if(px>128)px=128;
-    int face=(d->weight>=NS_PANGO_WEIGHT_BOLD?2:0)+(d->style!=NS_PANGO_STYLE_NORMAL?1:0);
-    return t01_choices[d->family==FAMILY_SERIF][face][px];
+/* The Rust lease installs a stable font bank before parsing and clears
+ * borrowed masks before release. The single live document serializes access.
+ * NS_PANGO_SCALE (1024) is 16 times Protolith's 1/64 px unit. */
+_Static_assert(U == 1024, "check the page-font bridge units");
+typedef struct {
+    const uint8_t *rows;
+    int ascent, descent, advance;
+    int left, top, width, height, stride, scale, cell;
+} PageGlyph;
+extern void lode_page_glyph(void *, unsigned, unsigned, unsigned, PageGlyph *);
+
+typedef struct {
+    unsigned style, em, code;
+    PageGlyph glyph;
+} CachedGlyph;
+static void *font_bank;
+static CachedGlyph recent[256];
+
+void lode_use_fonts(void *bank)
+{
+    memset(recent, 0, sizeof recent);
+    font_bank = bank;
 }
-static const T01Strike *strike(const NsPangoFontDescription *d){
-    return &t01_strikes[choice(d).index];
+
+/* Cache misses cross the ABI once. Row data stays owned by Protolith.
+ * Each result is consumed before another cache access on the same slot. */
+static inline const PageGlyph *page_glyph(const NsPangoFontDescription *d, unsigned code)
+{
+    unsigned style = d->family | (d->weight >= NS_PANGO_WEIGHT_BOLD ? 4 : 0)
+                               | (d->style != NS_PANGO_STYLE_NORMAL ? 8 : 0);
+    unsigned em = clamp(d->em, 0, MAX_EM);
+    unsigned hash = code ^ (style * 53) ^ (em >> 10);
+    CachedGlyph *e = &recent[hash & 255];
+    if (!e->glyph.rows || e->style != style || e->em != em || e->code != code) {
+        lode_page_glyph(font_bank, style, em, code, &e->glyph);
+        e->style = style;
+        e->em = em;
+        e->code = code;
+    }
+    return &e->glyph;
 }
-static unsigned glyph_index(unsigned c){
-    if(c>=32&&c<=126)return c-32;
-    if(c>=160&&c<=255)return c-160+95;
-    for(unsigned i=0;i<sizeof t01_extra/sizeof t01_extra[0];i++)if(c==t01_extra[i])return 191+i;
-    return 191+sizeof t01_extra/sizeof t01_extra[0]-1;
-}
-static int scale_metric(const NsPangoFontDescription *d,int v){
-    return d->em<=0?0:v*U*choice(d).scale;
-}
-static int font_ascent(const NsPangoFontDescription *d){return d->family==FAMILY_MONO?d->em*3/4:scale_metric(d,strike(d)->asc);}
-static int font_descent(const NsPangoFontDescription *d){return d->family==FAMILY_MONO?d->em-d->em*3/4:scale_metric(d,strike(d)->desc);}
-static int font_advance(const NsPangoFontDescription *d,unsigned c){
-    if(d->family==FAMILY_MONO)return d->em/2;
-    const T01Strike *st=strike(d);
-    return d->em<=0?0:(int)st->glyph[glyph_index(c)].adv*U*choice(d).scale/64;
+static inline int font_ascent(const NsPangoFontDescription *d){return page_glyph(d,0)->ascent;}
+static inline int font_descent(const NsPangoFontDescription *d){return page_glyph(d,0)->descent;}
+static inline int font_advance(const NsPangoFontDescription *d,unsigned c){
+    return page_glyph(d,c)->advance;
 }
 struct _PangoContext { int refs; NsPangoFontDescription font; NsPangoDirection dir; };
 struct _PangoFontMetrics { int refs,asc,desc,width; };
@@ -265,7 +282,7 @@ static Run run_at(NsPangoLayout *l,int i){
 static int advance(NsPangoLayout *l,unsigned c,int x,int i){
     Run r=run_at(l,i);if(r.shape)return r.rect.width;
     int w=font_advance(&r.font,c);
-    if(c=='\t'){
+    if(c=='	'){
         if(l->tabs)for(int k=0;k<l->tabs->n;k++)if(l->tabs->stops[k]>x)return l->tabs->stops[k]-x;
         int tab=font_advance(&r.font,' ')*8;return tab>0?tab-x%tab:0;
     }
@@ -282,10 +299,10 @@ static void justify_line(NsPangoLayout *l,Line *v){
     if(!l->justify||l->width<0||l->wrap==NS_PANGO_WRAP_NONE)return;
     int p=v->pub.start_index,end=p+v->pub.length;
     /* Exclude trailing spaces and the final line of each paragraph. */
-    while(end>p&&(l->text[end-1]==' '||l->text[end-1]=='\t'))end--;
+    while(end>p&&(l->text[end-1]==' '||l->text[end-1]=='	'))end--;
     while(p<end&&l->text[p]==' ')p++;
     v->gap_start=p;
-    for(;p<end;p++){if(l->text[p]=='\t'){v->gap_count=0;return;}if(l->text[p]==' ')v->gap_count++;}
+    for(;p<end;p++){if(l->text[p]=='	'){v->gap_count=0;return;}if(l->text[p]==' ')v->gap_count++;}
     int avail=l->width-(v->pub.is_paragraph_start&&l->indent>0?l->indent:0);
     if(v->gap_count&&v->width<avail){v->gap_end=end;v->gap_extra=avail-v->width;v->width=avail;}
     else v->gap_count=0;
@@ -300,14 +317,14 @@ static void measure_line(NsPangoLayout *l,Line *v){
         if(desc>v->desc)v->desc=desc;
         if(!r.shape){
             int t=-asc,b=desc;
-            if(r.font.family==FAMILY_MONO){
-                /* The original mono path is a 16-row scaled cell. */
+            if(page_glyph(&r.font,c)->cell){
+                /* The mono strike is scaled to its em cell. */
                 b=t+r.font.em;
             }else{
-                const T01Glyph *gl=&strike(&r.font)->glyph[glyph_index(c)];
-                int scale=choice(&r.font).scale;
-                int lo=gl->y*scale*U-r.rise-U;
-                int hi=(gl->y+gl->h)*scale*U-r.rise+U;
+                const PageGlyph *gl=page_glyph(&r.font,c);
+                int scale=gl->scale;
+                int lo=gl->top*scale*U-r.rise-U;
+                int hi=(gl->top+gl->height)*scale*U-r.rise+U;
                 if(lo<t)t=lo;
                 if(hi>b)b=hi;
             }
@@ -355,7 +372,7 @@ static void ensure(NsPangoLayout *l){
                 /* Word mode preserves an overlong unbreakable word. */
             }
             x+=w;p=next;
-            if((c==' '||c=='\t'||c=='-')&&run_at(l,p-1).allow){last=p;lastx=x;if(avail>=0&&l->wrap==NS_PANGO_WRAP_WORD&&x>avail)break;}
+            if((c==' '||c=='	'||c=='-')&&run_at(l,p-1).allow){last=p;lastx=x;if(avail>=0&&l->wrap==NS_PANGO_WRAP_WORD&&x>avail)break;}
         }
         add_line(l,start,p,x,paragraph);
         if(p<l->len&&l->text[p]!='\n'&&l->text[p]!='\r')justify_line(l,&l->lines[l->nlines-1]);
@@ -388,13 +405,13 @@ static NsPangoRectangle line_ink(Line *v){
     while(p<end){
         int at=p;unsigned c=rune(l->text,end,&p);Run r=run_at(l,at);
         int w=line_advance(l,v,c,x,at,&gap);
-        if(c!=' '&&c!='\t'&&c!=0xa0&&r.font.em>0){
+        if(c!=' '&&c!='	'&&c!=0xa0&&r.font.em>0){
             int a=x,b=x+w,t=-font_ascent(&r.font)-r.rise,bot=font_descent(&r.font)-r.rise;
             if(r.shape){a=x+r.rect.x;b=a+r.rect.width;t=r.rect.y;bot=t+r.rect.height;}
-            else if(r.font.family!=FAMILY_MONO){
-                const T01Glyph *g=&strike(&r.font)->glyph[glyph_index(c)];
-                a=x+scale_metric(&r.font,g->x);b=a+scale_metric(&r.font,g->w);
-                t=scale_metric(&r.font,g->y)-r.rise;bot=t+scale_metric(&r.font,g->h);
+            else if(!page_glyph(&r.font,c)->cell){
+                const PageGlyph *g=page_glyph(&r.font,c);
+                a=x+g->left*g->scale*U;b=a+g->width*g->scale*U;
+                t=g->top*g->scale*U-r.rise;bot=t+g->height*g->scale*U;
             }
             if(!seen||a<x0)x0=a;if(!seen||b>x1)x1=b;if(!seen||t<y0)y0=t;if(!seen||bot>y1)y1=bot;seen=1;
         }x+=w;
@@ -459,28 +476,28 @@ void ns_pango_layout_iter_get_line_extents(NsPangoLayoutIter *it,NsPangoRectangl
 /* Append horizontal pixel runs as paths; at native size they are exact
  * 1px rectangles. The current gfx source, operator, CTM and clip apply. */
 static void glyph_path(gfx_t *g,const Run *run,unsigned c,double x,double y){
-    if(c==' '||c=='\t'||c==0xa0||run->font.em<=0)return;
-    if(run->font.family!=FAMILY_MONO){
-        const T01Strike *st=strike(&run->font);
-        const T01Glyph *gl=&st->glyph[glyph_index(c)];
-        double scale=choice(&run->font).scale;
-        double baseline=floor(y+font_ascent(&run->font)/(double)U+0.5);
+    if(c==' '||c=='	'||c==0xa0||run->font.em<=0)return;
+    const PageGlyph *gl=page_glyph(&run->font,c);
+    if (!gl->cell) {
+        double scale=gl->scale;
+        double baseline=floor(y+gl->ascent/(double)U+0.5);
         x=floor(x+0.5);
-        const uint8_t *bits=st->bits+gl->off;int stride=(gl->w+7)/8;
-        for(int r=0;r<gl->h;r++){
-            double slant=0; /* native italic or oblique strike */
-            for(int col=0;col<gl->w;){
-                if(!(bits[r*stride+col/8]&(128>>(col%8)))){col++;continue;}
-                int a=col;while(col<gl->w&&(bits[r*stride+col/8]&(128>>(col%8))))col++;
-                gfx_rectangle(g,x+(gl->x+a)*scale+slant,baseline+(gl->y+r)*scale,(col-a)*scale,scale);
+        for (int row=0;row<gl->height;row++) {
+            const uint8_t *bits=gl->rows+row*gl->stride;
+            for (int col=0;col<gl->width;) {
+                if (!(bits[col/8] & (128>>(col%8)))) { col++; continue; }
+                int start=col;
+                while (col<gl->width && (bits[col/8] & (128>>(col%8)))) col++;
+                gfx_rectangle(g,x+(gl->left+start)*scale,baseline+(gl->top+row)*scale,
+                              (col-start)*scale,scale);
             }
-        }return;
+        }
+        return;
     }
-    int idx=c>=0x20&&c<=0x7e?(int)c-0x20:c>=0xa0&&c<=0xff?(int)c-0xa0+95:-1;
-    const unsigned char *rows=idx<0?NULL:(run->font.weight>=NS_PANGO_WEIGHT_BOLD?bitmap_bold[idx]:bitmap_normal[idx]);
+    const uint8_t *rows=gl->rows;
     double scale=run->font.em/(16.0*U);
     for(int r=0;r<16;r++){
-        unsigned bits=rows?rows[r]:(r==1||r==14?0x7e:r>1&&r<14?0x42:0);
+        unsigned bits=rows[r];
         double slant=run->font.style==NS_PANGO_STYLE_NORMAL?0:(12-r)*scale/5;
         for(int col=0;col<8;){if(!(bits&(0x80u>>col))){col++;continue;}int a=col;while(col<8&&(bits&(0x80u>>col)))col++;gfx_rectangle(g,x+a*scale+slant,y+r*scale,(col-a)*scale,scale);}
     }
@@ -490,17 +507,14 @@ extern int m17_text_clip_y(gfx_t *,double *,double *);
 extern int m17_bitmap_fill(gfx_t *,const uint8_t *,int,int,int,double,double);
 typedef struct { unsigned blit,clipped,legacy,skipped_lines; } M17Stats;
 static int m17_proportional(gfx_t *g,const Run *r,unsigned c,double x,double y){
-    if(r->font.family==FAMILY_MONO)return 0;
-    /* Reproduce exactly the rounded coordinates in the old glyph_path. */
-    if(c==' '||c=='\t'||c==0xa0||r->font.em<=0)
+    const PageGlyph *gl=page_glyph(&r->font,c);
+    if(gl->cell)return 0;
+    if(c==' '||c=='\t'||c==0xa0||!gl->width||!gl->height)
         return m17_bitmap_fill(g,NULL,0,0,1,0,0);
-    const T01Strike *st=strike(&r->font);
-    const T01Glyph *gl=&st->glyph[glyph_index(c)];
-    int scale=choice(&r->font).scale;
-    double baseline=floor(y+font_ascent(&r->font)/(double)U+0.5);
-    x=floor(x+0.5);
-    return m17_bitmap_fill(g,st->bits+gl->off,gl->w,gl->h,scale,
-        x+gl->x*scale,baseline+gl->y*scale);
+    if (gl->stride!=(gl->width+7)/8) return 0;
+    double baseline=floor(y+gl->ascent/(double)U+0.5);
+    return m17_bitmap_fill(g,gl->rows,gl->width,gl->height,gl->scale,
+        floor(x+0.5)+gl->left*gl->scale,baseline+gl->top*gl->scale);
 }
 static int m17_line_visible(const Line *v,double y,double top,double bottom){
     /* Include the full per-character background rectangles and 1px
@@ -511,26 +525,23 @@ static int m17_line_visible(const Line *v,double y,double top,double bottom){
 }
 static int native_bitmap(gfx_t *g,const Run *r,unsigned c,double x,double y){
     if(r->font.family!=FAMILY_MONO||r->font.em!=16*U||r->font.style!=NS_PANGO_STYLE_NORMAL||r->under||r->over||r->strike)return 0;
-    int idx=c>=0x20&&c<=0x7e?(int)c-0x20:c>=0xa0&&c<=0xff?(int)c-0xa0+95:-1;
-    if(idx<0)return 0;
-    const unsigned char *rows=r->font.weight>=NS_PANGO_WEIGHT_BOLD?bitmap_bold[idx]:bitmap_normal[idx];
-    return w07_bitmap_fill(g,rows,x,y);
+    const PageGlyph *gl=page_glyph(&r->font,c);
+    return gl->cell ? w07_bitmap_fill(g,gl->rows,x,y) : 0;
 }
 extern int m35_text_pixels(gfx_t *);
 extern void m35_text_span(gfx_t *, int, int, int);
 
 static int m35_fixed_glyph(gfx_t *g, const Run *run, unsigned c, double x, double y)
 {
-    if (run->font.family != FAMILY_MONO) return 0;
-    if (c == ' ' || c == '\t' || c == 0xa0 || run->font.em <= 0) return 2;
-    int idx = c >= 0x20 && c <= 0x7e ? (int)c - 0x20 :
-              c >= 0xa0 && c <= 0xff ? (int)c - 0xa0 + 95 : -1;
-    const uint8_t *source = idx < 0 ? NULL :
-        (run->font.weight >= NS_PANGO_WEIGHT_BOLD ? bitmap_bold[idx] : bitmap_normal[idx]);
-    int h = (run->font.em + U / 2) / U;
+
+    if (c == ' ' || c == '	' || c == 0xa0 || run->font.em <= 0) return 2;
+    const PageGlyph *gl=page_glyph(&run->font,c);
+    if (!gl->cell) return 0;
+    const uint8_t *source=gl->rows;
+    int h = clamp((run->font.em + U / 2) / U,0,128);
     int w = (h + 1) / 2;
     if (!h) return 2;
-    if (source && h == 16 && run->font.style == NS_PANGO_STYLE_NORMAL)
+    if (h == 16 && run->font.style == NS_PANGO_STYLE_NORMAL)
         return m17_bitmap_fill(g, source, 8, 16, 1, floor(x + 0.5), floor(y + 0.5));
 
     /* The fixed face has one native strike. Keep the enlarged glyph binary,
@@ -544,8 +555,7 @@ static int m35_fixed_glyph(gfx_t *g, const Run *run, unsigned c, double x, doubl
     for (int col = 0; col < w; ++col) columns[col] = 7 - col * 8 / w;
     for (int row = 0; row < h; ++row) {
         int src_y = row * 16 / h;
-        unsigned byte = source ? source[src_y] :
-            (src_y == 1 || src_y == 14 ? 0x7e : src_y > 1 && src_y < 14 ? 0x42 : 0);
+        unsigned byte = source[src_y];
         int offset = slanted ? pad + (12 - src_y) * h / 80 : 0;
         for (int col = 0; col < w; ++col) {
             int dest = col + offset;
@@ -659,11 +669,11 @@ void ns_pango_layout_line_get_x_ranges(NsPangoLayoutLine *p,int start,int end,in
 void ns_pango_get_log_attrs(const char *text,int len,int level,NsPangoLanguage *lang,NsPangoLogAttr *attrs,int n){
     (void)level;(void)lang;if(len<0)len=(int)strlen(text);if(n<=0)return;memset(attrs,0,(size_t)n*sizeof *attrs);
     int p=0,i=0,prevwhite=1;unsigned prev=0;
-    while(p<len&&i<n-1){unsigned c=rune(text,len,&p);int white=c==' '||c=='\t'||c=='\r'||c=='\n';NsPangoLogAttr *a=&attrs[i++];a->is_char_break=a->is_cursor_position=1;a->is_white=white;a->is_expandable_space=c==' ';a->is_word_start=prevwhite&&!white;a->is_word_end=!prevwhite&&white;a->is_word_boundary=a->is_word_start||a->is_word_end;a->is_line_break=prevwhite||prev=='-';a->is_mandatory_break=prev=='\n';prevwhite=white;prev=c;}
+    while(p<len&&i<n-1){unsigned c=rune(text,len,&p);int white=c==' '||c=='	'||c=='\r'||c=='\n';NsPangoLogAttr *a=&attrs[i++];a->is_char_break=a->is_cursor_position=1;a->is_white=white;a->is_expandable_space=c==' ';a->is_word_start=prevwhite&&!white;a->is_word_end=!prevwhite&&white;a->is_word_boundary=a->is_word_start||a->is_word_end;a->is_line_break=prevwhite||prev=='-';a->is_mandatory_break=prev=='\n';prevwhite=white;prev=c;}
     attrs[i].is_line_break=attrs[i].is_mandatory_break=attrs[i].is_cursor_position=attrs[i].is_char_break=1;attrs[i].is_word_end=!prevwhite;
 }
 const NsPangoLogAttr *ns_pango_layout_get_log_attrs_readonly(NsPangoLayout *l,int *n){
     int count=1;for(int p=0;p<l->len;){rune(l->text,l->len,&p);count++;}
     free(l->logs);l->logs=alloc((size_t)count*sizeof *l->logs);l->nlogs=count;ns_pango_get_log_attrs(l->text,l->len,0,NULL,l->logs,count);if(n)*n=count;return l->logs;
 }
-const char *ns_pango_version_string(void){return "weststar-i486-proportional-T01";}
+const char *ns_pango_version_string(void){return "lodestone-protolith-page";}
